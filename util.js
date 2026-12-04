@@ -95,8 +95,8 @@ async function reserveBatch(pool, batchId) {
       WHERE batch_id=$1 AND status='processing' AND assets_reserved_at IS NULL
         AND reservation_due_at <= now() FOR UPDATE SKIP LOCKED`, [batchId]);
     if (!batch) return;
-    const amount = denomination(batch.total_count, batch.per_card_amount);
-   const cards = Array.from({ length: batch.total_count }, (_, index) => ({
+    const amount = batch.per_card_amount;
+    const cards = Array.from({ length: batch.total_count }, (_, index) => ({
       seq_no: index + 1,
       card_id: generateCardId('TEST')   
     }));

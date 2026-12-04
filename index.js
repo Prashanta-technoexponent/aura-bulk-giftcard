@@ -986,6 +986,98 @@ app.get('/barcode/:code/image.png', async (req, res) => {
 });
 
 
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+// Checks the batch ID and that the batch belongs to this partner
+async function loadBatch(req, res, next) {
+  const { batchId } = req.params;
+  if (!UUID.test(batchId)) return res.status(400).json({ message: 'Invalid batch ID' });
+  if (!req.partner_id) return res.status(403).json({ message: 'Forbidden' });
+
+  try {
+    const [batch] = await queryDatabase(
+      `SELECT batch_id, status, total_count, generated_count, failed_count, zip_s3_key
+         FROM public.compl_gift_card_batch_master
+        WHERE batch_id = $1 AND partner_id = $2`,
+      [batchId, req.partner_id]
+    );
+    if (!batch) return res.status(404).json({ message: 'Batch not found' });
+    req.batch = batch;
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
+
+// A new URL is signed on every call, so this also handles expired links
+async function sendDownloadUrl(res, key, filename, contentType) {
+  const url = await getSignedUrl(
+    s3,
+    new GetObjectCommand({
+      Bucket: process.env.BULK_ASSET_BUCKET,
+      Key: key,
+      ResponseContentDisposition: `attachment; filename="${filename}"`,
+      ResponseContentType: contentType
+    }),
+    { expiresIn: DOWNLOAD_URL_SECONDS }
+  );
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    url,
+    expiresIn: DOWNLOAD_URL_SECONDS,
+    expiresAt: new Date(Date.now() + DOWNLOAD_URL_SECONDS * 1000).toISOString()
+  });
+}
+
+// 1. master.zip
+app.get('/bulk-giftcard/:batchId/download', verifySignature, loadBatch, async (req, res, next) => {
+  try {
+    const { batch_id, zip_s3_key } = req.batch;
+    if (!zip_s3_key) return res.status(409).json({ message: 'ZIP is not available for this batch' });
+    await sendDownloadUrl(res, zip_s3_key, `giftcards-${batch_id}.zip`, 'application/zip');
+  } catch (error) {
+    next(error);
+  }
+});
+
+// 2. One card PDF
+app.get('/bulk-giftcard/:batchId/cards/:cardId/download', verifySignature, loadBatch, async (req, res, next) => {
+  try {
+    const [card] = await queryDatabase(
+      `SELECT seq_no, status, pdf_s3_key
+         FROM public.compl_gift_card_assets_master
+        WHERE batch_id = $1 AND card_id = $2`,
+      [req.batch.batch_id, req.params.cardId]
+    );
+    if (!card) return res.status(404).json({ message: 'Card not found' });
+    if (card.status !== 'completed' || !card.pdf_s3_key) {
+      return res.status(409).json({ message: 'PDF is not ready for this card' });
+    }
+    await sendDownloadUrl(res, card.pdf_s3_key, `card-${card.seq_no}.pdf`, 'application/pdf');
+  } catch (error) {
+    next(error);
+  }
+});
+
+// 4. Batch status and cards
+app.get('/bulk-giftcard/:batchId', verifySignature, loadBatch, async (req, res, next) => {
+  try {
+    const cards = await queryDatabase(
+      `SELECT seq_no, card_id, status,
+              (status = 'completed' AND pdf_s3_key IS NOT NULL) AS pdf_ready
+         FROM public.compl_gift_card_assets_master
+        WHERE batch_id = $1
+        ORDER BY seq_no`,
+      [req.batch.batch_id]
+    );
+    const { zip_s3_key, ...batch } = req.batch;
+    res.set('Cache-Control', 'no-store');
+    res.json({ ...batch, zip_ready: Boolean(zip_s3_key), cards });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.use((req, res, next) => {
   console.log("Express saw path:", req.path);
   res.status(404).json({

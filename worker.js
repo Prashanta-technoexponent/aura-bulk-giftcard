@@ -26,7 +26,7 @@ const lambda = new LambdaClient({
 const { ATTEMPTS, reserveBatch, dispatchBatch,getWalletToken } = require('./util');
 const { generation } = require('./card');
 const { generateWallet, withWalletSlot } = require('./walletApi');
-const { generatePdf, storePdf, archiveBatch } = require('./pdfS3');
+const {  storePdf, archiveBatch } = require('./pdfS3');
 const { sendWebhook, finalizeReady, ARCHIVE_MIN_MS } = require('./finish');
 
 const CARD_MIN_MS = 95000;       // do not start a card with less time than this
@@ -101,8 +101,9 @@ function runBulkSweep(pool, context, getToken, batchId, chunkNo, finalizeOnly = 
     })
   });
   const adapters = {
-    wallet: (card, client) => withWalletSlot(client, () => generateWallet(card, getToken)), pdf: (card, wallet_url) => generatePdf(card, wallet_url),
-    store: (batch, card) => storePdf(batch, card, s3, bucket), archive: (batch, cards) => archiveBatch(batch, cards, s3, bucket),
+    wallet: (card, client) => withWalletSlot(client, () => generateWallet(card, getToken)),
+    store: (batch, card, walletUrl) => storePdf(batch, card, { walletUrl: walletUrl || card.wallet_url }, s3, bucket),
+    archive: (batch, cards) => archiveBatch(batch, cards, s3, bucket),
     send: sendWebhook,
     continue: id => dispatchBatch(new LambdaClient({ region: process.env.AWS_REGION }), context.functionName, id)
       .catch(error => console.warn('Bulk continuation failed', { batchId: id, code: error.code || error.name }))
@@ -111,4 +112,4 @@ function runBulkSweep(pool, context, getToken, batchId, chunkNo, finalizeOnly = 
   return scan(pool, context, adapters, batchId, chunkNo);
 }
 
-module.exports = { runBulkSweep, scan, generatePdf, archiveBatch };
+module.exports = { runBulkSweep, scan,  archiveBatch };

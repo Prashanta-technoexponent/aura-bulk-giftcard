@@ -52,17 +52,15 @@ async function generation(pool, assetId, adapters) {
       Object.assign(card, { wallet_pass_ref: pass.id, wallet_url: pass.url });
     }
 
-    // 3 and 4. PDF, then S3
+    // 3 and 4. Render PDF and upload to S3
     if (!card.pdf_s3_key) {
-      if (!card.rendered_pdf) {
-        stage = 'pdf';
-        card.rendered_pdf = await adapters.pdf(card);
-        await pool.query(`UPDATE ${assetTable} SET rendered_pdf=$2, pdf_rendered_at=now() WHERE asset_id=$1`,
-          [assetId, card.rendered_pdf]);
-      }
-      stage = 's3';
-      card.pdf_s3_key = await adapters.store(card);
-      await pool.query(`UPDATE ${assetTable} SET pdf_s3_key=$2, rendered_pdf=NULL WHERE asset_id=$1`,
+      stage = 'pdf_s3';
+      card.pdf_s3_key = await adapters.store(
+        { batch_id: card.batch_id },
+        card,
+        card.wallet_url
+      );
+      await pool.query(`UPDATE ${assetTable} SET pdf_s3_key=$2 WHERE asset_id=$1`,
         [assetId, card.pdf_s3_key]);
     }
 

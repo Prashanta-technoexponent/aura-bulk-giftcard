@@ -27,7 +27,8 @@ async function finalize(pool, batchId, archive) {
   const status = completed.length === 0 ? 'failed' : failing.length ? 'partially_completed' : 'completed';
   let zip = null;
   try { if (completed.length) zip = await archive(batch, completed); }
-  catch {
+  catch(error) {
+    console.error('Bulk archive failed', error);
     await pool.query(`
       UPDATE ${batchTable} SET archive_failures=archive_failures+1, updated_at=now(),
         archive_due_at=now()+make_interval(secs => 60 * power(2, least(archive_failures, 6))) WHERE batch_id=$1`, [batchId]);
@@ -56,6 +57,7 @@ async function sendWebhook(batch) {
   const hash = createHash('sha256').update(body).digest('hex');
   const signature = createHmac('sha256', secret)
     .update(['v1', keyId, timestamp, 'POST', url.pathname, hash].join('\n')).digest('hex');
+    console.log('Sending WordPress callback', { batchId: batch.batch_id, status: batch.status, zipRef: batch.zip_s3_key, counts: { requested: batch.total_count, completed: batch.generated_count, failed: batch.failed_count } });
   const response = await axios.post(url.href, body, {
     headers: { 'Content-Type': 'application/json', 'X-Aura-Key-Id': keyId,
       'X-Aura-Timestamp': timestamp, 'X-Aura-Signature': signature },
