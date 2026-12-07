@@ -14,7 +14,7 @@ async function generation(pool, assetId, adapters) {
     FROM ${batchTable} b
     WHERE a.asset_id=$1 AND b.batch_id=a.batch_id AND b.status='processing'
       AND a.status IN ('pending','issued','failed') AND a.retry_count < $2 AND a.retry_due_at <= now()
-    RETURNING a.*, b.partner_id, b.currency`, [assetId, ATTEMPTS, CARD_LEASE_SECONDS]);
+    RETURNING a.*, b.partner_id,  b.currency, b.per_card_amount`, [assetId, ATTEMPTS, CARD_LEASE_SECONDS]);
   if (!card) return false;   // finished, or another run owns it
 
   let stage = 'card';

@@ -34,7 +34,7 @@ function batchTotal(count, perCard) {
 
 async function createGiftCardBatch(payload, pool) {
   const { partner_id, wp_batch_id, total_count, per_card_amount, currency = 'AUD' } = payload;
-  const total = batchTotal(total_count, per_card_amount);
+  const total = per_card_amount;
   if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)
       || String(wp_batch_id).length > 100 || String(partner_id).length > 255) {
     throw new BatchError(400, 'Invalid batch identifiers or currency');

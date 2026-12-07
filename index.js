@@ -1,7 +1,10 @@
+
+require('dotenv').config();
+
 const { Pool } = require("pg");
 const express = require("express");
 const serverless = require("serverless-http");
-require('dotenv').config();
+
 const app = express();
 const crypto = require("crypto");
 const axios = require("axios");
@@ -12,7 +15,11 @@ const SERVER_ERROR={ success: false, "errorCode": "SYSTEM_ERROR", "errorMessage"
 const PUBLIC_BASE_URL ='https://n3t3t3w4sg.execute-api.ap-southeast-2.amazonaws.com/v1'
 
 const { LambdaClient } = require('@aws-sdk/client-lambda');
+const { S3Client, GetObjectCommand } = require('@aws-sdk/client-s3');
 
+const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
+const s3 = new S3Client({ region: process.env.AWS_REGION });
+const DOWNLOAD_URL_SECONDS = 15 * 60;
 const lambda = new LambdaClient({
   region: process.env.AWS_REGION
 });
