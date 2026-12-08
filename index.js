@@ -521,7 +521,6 @@ app.post("/bulk-giftcard-request",[verifySignature], async (req, res) => {
 
 
 
-
 const validateRedemptionBody =(req,res,next)=>{
   try {
     
@@ -1066,20 +1065,102 @@ app.get('/bulk-giftcard/:batchId/cards/:cardId/download', verifySignature, loadB
   }
 });
 
-// 4. Batch status and cards
-app.get('/bulk-giftcard/:batchId', verifySignature, loadBatch, async (req, res, next) => {
+
+// GET /bulk-giftcard?page=1&limit=20&status=completed&wp_batch_id=TEST-004
+app.get('/bulk-giftcard', verifySignature, async (req, res, next) => {
   try {
-    const cards = await queryDatabase(
-      `SELECT seq_no, card_id, status,
-              (status = 'completed' AND pdf_s3_key IS NOT NULL) AS pdf_ready
-         FROM public.compl_gift_card_assets_master
-        WHERE batch_id = $1
-        ORDER BY seq_no`,
-      [req.batch.batch_id]
+    if (!req.partner_id) return res.status(403).json({ message: 'Forbidden' });
+
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+    const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const status = ['processing', 'completed', 'partially_completed', 'failed'].includes(req.query.status)
+      ? req.query.status : null;
+    const wpBatchId = req.query.batch_id ? String(req.query.batch_id).slice(0, 100) : null;
+
+    const rows = await queryDatabase(
+      `SELECT batch_id, wp_batch_id, status, total_count, generated_count, failed_count, currency,
+              per_card_amount AS total_amount,
+              round(per_card_amount / NULLIF(total_count, 0), 2) AS per_card_amount,
+              zip_s3_key,
+              created_at, completed_at,
+              COUNT(*) OVER() AS total_rows
+         FROM public.compl_gift_card_batch_master
+        WHERE partner_id = $1
+          AND ($2::text IS NULL OR status = $2)
+          AND ($3::text IS NULL OR wp_batch_id = $3)
+        ORDER BY created_at DESC
+        LIMIT $4 OFFSET $5`,
+      [req.partner_id, status, wpBatchId, limit, (page - 1) * limit]
     );
+
+    const total = rows.length ? Number(rows[0].total_rows) : 0;
+    const expiresAt = new Date(Date.now() + DOWNLOAD_URL_SECONDS * 1000).toISOString();
+
+    const batches = await Promise.all(rows.map(async ({ total_rows, zip_s3_key, ...b }) => ({
+      ...b,
+      zip_ready: Boolean(zip_s3_key)     
+    })));
+
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      page,
+      limit,
+      total,
+      total_pages: Math.ceil(total / limit),
+      batches
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+// GET /bulk-giftcard/:batchId/cards?limit=50&after=0&status=completed
+app.get('/bulk-giftcard/:batchId/cards', verifySignature, loadBatch, async (req, res, next) => {
+  try {
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
+    const after = Math.max(parseInt(req.query.after, 10) || 0, 0);   // last seq_no of the previous page
+    const status = ['pending', 'issued', 'failed', 'completed'].includes(req.query.status)
+      ? req.query.status : null;
+
+    const rows = await queryDatabase(
+      `SELECT a.seq_no, a.card_id, a.status AS generation_status, a.wallet_url,
+              a.pdf_s3_key, a.completed_at,
+              g.status AS card_status, g.current_balance, g.opening_balance,
+              g.currency, g.issued_at, g.expires_at
+         FROM public.compl_gift_card_assets_master a
+         LEFT JOIN public.gift_card_master g
+                ON g.card_id = a.card_id AND g.source_order_id = a.batch_id::text
+        WHERE a.batch_id = $1 AND a.seq_no > $2 AND ($3::text IS NULL OR a.status = $3)
+        ORDER BY a.seq_no
+        LIMIT $4`,
+      [req.batch.batch_id, after, status, limit + 1]
+    );
+
+    const hasMore = rows.length > limit;
+    const page = rows.slice(0, limit);
+    const expiresAt = new Date(Date.now() + DOWNLOAD_URL_SECONDS * 1000).toISOString();
+
+    const cards = await Promise.all(page.map(async c => ({
+      seq_no: c.seq_no,
+      card_id: c.card_id,
+      generation_status: c.generation_status,   // pending / issued / failed / completed
+      card_status: c.card_status,                // gift_card_master: inactive / active
+      opening_balance: c.opening_balance,
+      current_balance: c.current_balance,
+      currency: c.currency,
+      issued_at: c.issued_at,
+      expires_at: c.expires_at,
+      wallet_url: c.wallet_url || null,
+      completed_at: c.completed_at,
+      pdf_ready: c.generation_status === 'completed' && c.pdf_s3_key ? true : null
+    })));
+
     const { zip_s3_key, ...batch } = req.batch;
     res.set('Cache-Control', 'no-store');
-    res.json({ ...batch, zip_ready: Boolean(zip_s3_key), cards });
+    res.json({
+      batch,
+      cards,
+      next_after: hasMore ? page[page.length - 1].seq_no : null
+    });
   } catch (error) {
     next(error);
   }
