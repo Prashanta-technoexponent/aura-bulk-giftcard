@@ -15,15 +15,17 @@ const s3 = new S3Client({
 const { getTemplate } = require('./template');
 const html = getTemplate();
 async function htmlToPdf(html) {
+  console.time('PDF Generation');
+
   const browser = await puppeteer.launch({
     headless: true
   });
 
   const page = await browser.newPage();
 
-await page.setContent(html, {
-  waitUntil: 'domcontentloaded'
-});
+  await page.setContent(html, {
+    waitUntil: 'domcontentloaded'
+  });
 
   const pdfBuffer = await page.pdf({
     format: 'A4',
@@ -31,6 +33,8 @@ await page.setContent(html, {
   });
 
   await browser.close();
+
+  console.timeEnd('PDF Generation');
 
   return pdfBuffer;
 }
@@ -56,5 +60,5 @@ async function uploadPdf(html, batchId, assetId) {
 }
 
 (async () => {
-  await uploadPdf(html, 123, 'asset-001');
+  await uploadPdf(html, 123444, 'asset-00145454');
 })();

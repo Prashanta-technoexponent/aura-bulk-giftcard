@@ -46,9 +46,10 @@ async function storePdf(batch, card, data, s3, bucket) {
     denomination: card.denomination,
     card_id: card.card_id,
     barcode_base64: barcode,
-    wallet_url: walletUrl
+    wallet_url: walletUrl,
+    complimentary_logo_url: card.complimentary_logo_url,
   };
-console.log('Template values:', values);
+console.log('Template values:', {...values, barcode_base64: '...'});
   // Fills every {{NAME}} that has a value above
   const html = getTemplate().replace(/\{\{(\w+)\}\}/g,
     (match, name) => name in values ? escapeHtml(values[name]) : match);

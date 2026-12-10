@@ -66,6 +66,7 @@ async function scan(pool, context, adapters, batchId = null, chunkNo = null) {
     if (context.getRemainingTimeInMillis() < CARD_MIN_MS) break;
     try { if (await generation(pool, asset_id, adapters)) worked++; }
     catch (error) {   // e.g. database unavailable: the claim expires and the card is retried
+      console.error(error)
       console.warn('Bulk card interrupted', { assetId: asset_id, code: error.code || error.name });
     }
   }

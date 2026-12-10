@@ -56,6 +56,8 @@ async function createGiftCardBatch(payload, pool) {
   return prior;
 }
 
+
+
 async function transaction(pool, action) {
   const client = await pool.connect();
   let broken;

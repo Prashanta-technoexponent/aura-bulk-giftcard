@@ -9,12 +9,22 @@ const CARD_LEASE_SECONDS = 300;
 // Order: card row (inactive, zero balance) -> wallet -> PDF -> S3 -> activate.
 // No transaction or connection is held while calling the wallet API or S3.
 async function generation(pool, assetId, adapters) {
-  const { rows: [card] } = await pool.query(`
-    UPDATE ${assetTable} a SET retry_due_at=now()+make_interval(secs => $3)
+ const { rows: [card] } = await pool.query(`
+  WITH claimed AS (
+    UPDATE ${assetTable} a SET retry_due_at = now() + make_interval(secs => $3)
     FROM ${batchTable} b
-    WHERE a.asset_id=$1 AND b.batch_id=a.batch_id AND b.status='processing'
+    WHERE a.asset_id = $1 AND b.batch_id = a.batch_id AND b.status = 'processing'
       AND a.status IN ('pending','issued','failed') AND a.retry_count < $2 AND a.retry_due_at <= now()
-    RETURNING a.*, b.partner_id,  b.currency, b.per_card_amount`, [assetId, ATTEMPTS, CARD_LEASE_SECONDS]);
+    RETURNING a.*, b.partner_id, b.currency, b.per_card_amount
+  )
+  SELECT claimed.*,
+        COALESCE(NULLIF(c.complimentary_logo_url, ''), p.partner_image_url) AS complimentary_logo_url,
+         p.partner_name,
+         p.partner_category_name 
+    FROM claimed
+    LEFT JOIN public.aura_giftcard_stores_config c ON c.partner_id = claimed.partner_id
+    LEFT JOIN public.aura_partner p ON p.partner_id = claimed.partner_id`,
+  [assetId, ATTEMPTS, CARD_LEASE_SECONDS]);
   if (!card) return false;   // finished, or another run owns it
 
   let stage = 'card';

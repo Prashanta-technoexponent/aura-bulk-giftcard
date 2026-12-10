@@ -42,9 +42,9 @@ async function finalize(pool, batchId, archive) {
 }
 
 async function sendWebhook(batch) {
-  const url = new URL(process.env.BULK_WORDPRESS_WEBHOOK_URL);
-  const keyId = process.env.BULK_WORDPRESS_WEBHOOK_KEY_ID;
-  const secret = process.env.BULK_WORDPRESS_WEBHOOK_SECRET;
+  const url = new URL(process.env.BULK_WORDPRESS_WEBHOOK_URL || 'https://ddi82s7nqa.execute-api.ap-southeast-2.amazonaws.com/v1/test-webhook');
+  const keyId = process.env.BULK_WORDPRESS_WEBHOOK_KEY_ID || 'test-key';
+  const secret = process.env.BULK_WORDPRESS_WEBHOOK_SECRET || 'test-secret';
   if (url.protocol !== 'https:' || url.search || url.hash || url.username || url.password || !keyId || !secret) {
     throw new Error('Invalid WordPress webhook configuration');
   }

@@ -78,7 +78,7 @@ exports.getTemplate=()=>{
 																												<div id="giftcard__card-image"
 																													style="margin-bottom: 20px;">
 																													<img alt=""
-																														src="{{partner_logo_url}}"
+																														src="{{complimentary_logo_url}}"
 																														width="100%"
 																														height="auto"
 																														style="border: none; display: inline-block; font-size: 14px; font-weight: bold; height: auto; outline: none; text-decoration: none; text-transform: capitalize; vertical-align: middle; max-width: 100%; margin-right: 0;"

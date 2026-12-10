@@ -18,6 +18,10 @@ const { LambdaClient } = require('@aws-sdk/client-lambda');
 const { S3Client, GetObjectCommand } = require('@aws-sdk/client-s3');
 
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
+
+
+
+
 const s3 = new S3Client({ region: process.env.AWS_REGION });
 const DOWNLOAD_URL_SECONDS = 15 * 60;
 const lambda = new LambdaClient({
@@ -112,7 +116,7 @@ async function isClientAllowedForPartner(clientId, partnerId) {
   const result = await pool.query(
     `SELECT 1
        FROM public.aura_giftcard_stores_config
-      WHERE client_id = $1 AND partner_id = $2 AND active = TRUE
+      WHERE client_id = $1 AND partner_id = $2 AND active = TRUE and is_complimentary = TRUE
       LIMIT 1`,
     [clientId, partnerId]
   );
@@ -461,7 +465,7 @@ const toBool = (v) => {
 
 
 // Gift card issuance webhook — WooCommerce -> Aura Core
-app.post("/bulk-giftcard-request",[verifySignature], async (req, res) => {
+app.post("/bulk-giftcard-request",[verifySignature,isAllowed], async (req, res) => {
   const rawBody = req.rawBody || "";
 
   try {
@@ -1165,6 +1169,155 @@ app.get('/bulk-giftcard/:batchId/cards', verifySignature, loadBatch, async (req,
     next(error);
   }
 });
+
+
+// POST /bulk-giftcard/:batchId/cards/:cardId/retry
+// Optional body: { "regenerate_pdf": true }
+app.post('/bulk-giftcard/:batchId/cards/:cardId/retry', verifySignature, loadBatch, async (req, res, next) => {
+  try {
+    const batchId = req.batch.batch_id;
+    const cardId = String(req.params.cardId).slice(0, 255);
+    const regeneratePdf = req.body?.regenerate_pdf === true;
+
+    const [card] = await queryDatabase(
+      `SELECT asset_id, status, last_error, retry_count
+         FROM public.compl_gift_card_assets_master
+        WHERE batch_id = $1 AND card_id = $2`,
+      [batchId, cardId]
+    );
+    if (!card) return res.status(404).json({ message: 'Card not found' });
+    if (card.status !== 'failed') {
+      return res.status(409).json({
+        message: `Only failed cards can be retried. This card is ${card.status}.`
+      });
+    }
+
+    // Reset the card and reopen its batch in one statement
+    const [result] = await queryDatabase(
+      `WITH c AS (
+         UPDATE public.compl_gift_card_assets_master
+            SET retry_count = 0, retry_due_at = now(), last_error = NULL, updated_at = now(),
+                pdf_s3_key = CASE WHEN $3 THEN NULL ELSE pdf_s3_key END
+          WHERE batch_id = $1 AND asset_id = $2 AND status = 'failed'
+          RETURNING asset_id
+       )
+       UPDATE public.compl_gift_card_batch_master
+          SET status = 'processing', archive_due_at = now(), completed_at = NULL,
+              webhook_sent_at = NULL, webhook_attempts = 0, webhook_due_at = now(),
+              updated_at = now()
+        WHERE batch_id = $1 AND EXISTS (SELECT 1 FROM c)
+        RETURNING batch_id`,
+      [batchId, card.asset_id, regeneratePdf]
+    );
+    if (!result) return res.status(409).json({ message: 'Card changed state, please try again' });
+
+    logAudit({ status: 'CARD_RETRY_REQUESTED', batchId, assetId: card.asset_id, partnerId: req.partner_id });
+
+    // Start the worker now. If this fails, the periodic sweep still picks the card up.
+    const target = process.env.BULK_PROCESSING_FUNCTION || process.env.AWS_LAMBDA_FUNCTION_NAME;
+    if (target) {
+      try { await dispatchBatch(bulkLambda, target, batchId); }
+      catch (error) {
+        console.warn('Retry dispatch failed', { batchId, code: error.code || error.name });
+      }
+    }
+
+    res.status(202).json({
+      message: 'Card retry queued',
+      batch_id: batchId,
+      card_id: cardId,
+      previous_error: card.last_error,
+      regenerate_pdf: regeneratePdf
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/bulk-giftcard/update-complimentary-config", [verifySignature], async (req, res) => {
+  const clientId = req.clientId || req.client_id;
+
+  const {
+    partner_id,
+    complimentary_logo_url,
+    is_complimentary,
+  } = req.body || {};
+
+  const bad = (errorCode, errorMessage) =>
+    res.status(400).json({
+      success: false,
+      errorCode,
+      message: errorMessage,
+    });
+
+  if (!clientId) {
+    return res.status(401).json({
+      success: false,
+      errorCode: "UNAUTHORIZED",
+      message: "Unauthorized",
+    });
+  }
+
+  if (!partner_id?.trim()) {
+    return bad("MISSING_PARTNER_ID", "partner_id is required");
+  }
+
+  const isActive = Number(is_complimentary);
+  if (isActive === undefined) {
+    return bad(
+      "INVALID_ACTIVE",
+      "is_complimentary must be true/false or 1/0"
+    );
+  }
+
+  try {
+    const result = await pool.query(
+      `
+      UPDATE public.aura_giftcard_stores_config
+      SET
+          complimentary_logo_url = COALESCE($3, complimentary_logo_url),
+          is_complimentary = $4,
+          complimentary_started_at = CASE
+              WHEN $4 = true THEN NOW()
+              ELSE complimentary_started_at
+          END,
+          updated_at = NOW()
+      WHERE client_id = $1
+        AND partner_id = $2
+      RETURNING *;
+      `,
+      [
+        clientId,
+        partner_id,
+        complimentary_logo_url,
+        isActive,
+      ]
+    );
+
+    if (result.rowCount === 0) {
+      return res.status(404).json({
+        success: false,
+        errorCode: "NOT_FOUND",
+        message: "Partner configuration not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Configuration updated successfully",
+      //data: result.rows[0],
+    });
+  } catch (e) {
+    console.error("update-complimentary-config failed:", e);
+
+    return res.status(500).json({
+      success: false,
+      errorCode: "SYSTEM_ERROR",
+      message: "Internal server error",
+    });
+  }
+});
+
 
 app.use((req, res, next) => {
   console.log("Express saw path:", req.path);
