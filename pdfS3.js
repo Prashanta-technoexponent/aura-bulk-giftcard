@@ -55,7 +55,8 @@ console.log('Template values:', {...values, barcode_base64: '...'});
     (match, name) => name in values ? escapeHtml(values[name]) : match);
 
   const pdfBuffer = await htmlToPdf(html);
-  const key = `batch/${batch.batch_id}/${card.asset_id}.pdf`;
+  //const key = `batch/${batch.batch_id}/${card.asset_id}.pdf`;
+  const key = `${card.partner_id}/batch/${batch.batch_id}/${card.asset_id}.pdf`;
 
   try {
     await s3.send(new PutObjectCommand({
@@ -94,7 +95,7 @@ async function archiveBatch(batch, cards, s3, bucket) {
   zip.pipe(output);
   const controller = new AbortController();
 
-  const key = `batch/${batch.batch_id}/master.zip`;
+  const key = `${batch.partner_id}/batch/${batch.batch_id}/master.zip`;
 
   // SDK v3 multipart upload
   const upload = new Upload({

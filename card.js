@@ -66,7 +66,7 @@ async function generation(pool, assetId, adapters) {
     if (!card.pdf_s3_key) {
       stage = 'pdf_s3';
       card.pdf_s3_key = await adapters.store(
-        { batch_id: card.batch_id },
+        { batch_id: card.batch_id, partner_id: card.partner_id },
         card,
         card.wallet_url
       );
