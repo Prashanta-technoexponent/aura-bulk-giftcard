@@ -1,6 +1,6 @@
 // PDF rendering, S3 upload and the batch ZIP.
 
-const PDFDocument = require('pdfkit');
+
 const bwip = require('bwip-js');
 const { addAbortSignal, PassThrough } = require('node:stream');
 
@@ -9,7 +9,7 @@ const {
   PutObjectCommand,
   GetObjectCommand
 } = require('@aws-sdk/client-s3');
-const puppeteer = require('puppeteer'); // add at the top
+const PDFDocument = require('pdfkit');
 
 const { Upload } = require('@aws-sdk/lib-storage');
 const { getTemplate } = require('./template');
@@ -17,15 +17,99 @@ const { getTemplate } = require('./template');
 
 
 
-async function htmlToPdf(html) {
-  const browser = await puppeteer.launch({ headless: true });
-  try {
-    const page = await browser.newPage();
-    await page.setContent(html, { waitUntil: 'load', timeout: 15000 });
-    return Buffer.from(await page.pdf({ format: 'A4', printBackground: true }));
-  } finally {
-    await browser.close(); // closes even if rendering fails
+// pdfkit replacement for htmlToPdf: draws the card from the same values the template used.
+// Positions were measured on a 924 px wide preview of the design and scaled to the A4 page.
+async function renderPdf(values, card) {
+  const barcodePng = Buffer.from(values.barcode_base64, 'base64');
+
+  // Logo is optional: PNG/JPEG only, any failure just skips it
+  let logo = null;
+  if (values.complimentary_logo_url) {
+    try {
+      console.log(
+      'Logo URL:',
+      values.complimentary_logo_url
+    );
+      const response = await fetch(values.complimentary_logo_url, { signal: AbortSignal.timeout(30000) });
+      if (response.ok && /image\/(png|jpe?g)/i.test(response.headers.get('content-type') || '')) {
+        logo = Buffer.from(await response.arrayBuffer());
+      }
+    } catch (error) {
+      console.warn('Logo download failed:', error.message);
+    }
   }
+
+  return new Promise((resolve, reject) => {
+    // margin 0: the default margins shift centred text to the left
+    const doc = new PDFDocument({ size: 'A4', margin: 0 });
+    const chunks = [];
+    doc.on('data', c => chunks.push(c));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+
+    const W = doc.page.width;
+    const H = doc.page.height;
+    const S = W / 924;                 // preview pixels -> PDF points
+    const p = v => v * S;
+
+    // One line of text, vertically centred on cy (preview pixels).
+    // Always sets font, size and colour so nothing is inherited from the previous line.
+    const line = (str, { cy, size, font = 'Helvetica', color = '#000000', x = 0, w = W, align = 'center', spacing = 0 }) => {
+      doc.font(font).fontSize(size).fillColor(color)
+        .text(str, x, p(cy) - size * 0.55, { width: w, align, characterSpacing: spacing, lineBreak: false });
+    };
+
+    // Page and white card
+    doc.rect(0, 0, W, H).fill('#f4f4f4');
+    doc.roundedRect(p(114), p(35), p(698), p(1027), p(16)).fill('#ffffff');
+
+    // Heading and intro
+    line('Congratulations, you have', { cy: 105, size: 22, font: 'Helvetica-Bold', color: '#111111', x: p(160), w: p(600), align: 'left' });
+    line('received a Gift Card', { cy: 152, size: 22, font: 'Helvetica-Bold', color: '#111111', x: p(160), w: p(600), align: 'left' });
+    line('Enjoy your new gift card! Redeemable at any Aura venue.', { cy: 214, size: 11, color: '#555555', x: p(160), w: p(600), align: 'left' });
+
+    // Dark card with centred logo
+    doc.roundedRect(p(219), p(269), p(488), p(290), p(30)).fill('#213443');
+    line('GIFT CARD', { cy: 299, size: 10, font: 'Helvetica-Bold', color: '#ffffff', x: p(241), w: p(300), align: 'left', spacing: 2.5 });
+    if (logo) {
+      try {
+        doc.image(logo, p(360), p(323), { fit: [p(204), p(204)], align: 'center', valign: 'center' });
+      } catch (error) {
+        console.warn('Logo could not be drawn:', error.message);
+      }
+    }
+
+    // Amount (no currency symbol, as in the design)
+    line('Amount', { cy: 596, size: 9, color: '#666666' });
+    line(String(values.denomination), { cy: 636, size: 27, font: 'Helvetica-Bold', color: '#111111' });
+
+    // Instructions
+    line('Print this email and bring it to the venue to redeem, or click the link below to add it to your', { cy: 692, size: 10, color: '#444444' });
+    line('Mobile Wallet.', { cy: 716, size: 10, color: '#444444' });
+
+    // Card id in a box (font shrinks if the id is long)
+    doc.lineWidth(0.8).strokeColor('#000000').rect(p(331), p(751), p(263), p(37)).stroke();
+    let idSize = 9.5;
+    doc.font('Helvetica-Bold');
+    while (idSize > 6 && doc.fontSize(idSize).widthOfString(String(values.card_id), { characterSpacing: 0.8 }) > p(263) - 12) idSize -= 0.5;
+    line(String(values.card_id), { cy: 770, size: idSize, font: 'Helvetica-Bold', color: '#000000', spacing: 0.8 });
+
+    // Barcode
+    doc.image(barcodePng, p(300), p(805), { width: p(326), height: p(37) });
+
+    // Wallet button (clickable)
+    doc.roundedRect(p(357), p(859), p(210), p(47), p(8)).fill('#111111');
+    line('Add to Mobile Wallet', { cy: 882, size: 10.5, font: 'Helvetica-Bold', color: '#ffffff' });
+    doc.link(p(357), p(859), p(210), p(47), String(values.wallet_url));
+
+    // Footer
+    line('Gift cards redeemable in venue only.', { cy: 950, size: 9, color: '#666666' });
+    doc.lineWidth(0.8).strokeColor('#e0e0e0').moveTo(p(114), p(982)).lineTo(p(812), p(982)).stroke();
+    line('View Aura Venues', { cy: 1022, size: 10, color: '#111111' });
+    doc.link(p(380), p(1005), p(164), p(34), process.env.AURA_VENUES_URL || 'https://auraloyalty.com.au');
+
+    doc.end();
+  });
 }
 
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g,
@@ -50,13 +134,11 @@ async function storePdf(batch, card, data, s3, bucket) {
     complimentary_logo_url: card.complimentary_logo_url,
   };
 console.log('Template values:', {...values, barcode_base64: '...'});
-  // Fills every {{NAME}} that has a value above
-  const html = getTemplate().replace(/\{\{(\w+)\}\}/g,
-    (match, name) => name in values ? escapeHtml(values[name]) : match);
 
-  const pdfBuffer = await htmlToPdf(html);
-  //const key = `batch/${batch.batch_id}/${card.asset_id}.pdf`;
-  const key = `${card.partner_id}/batch/${batch.batch_id}/${card.asset_id}.pdf`;
+  const pdfBuffer = await renderPdf(values, card);
+
+ let partner_key = process.env.ENV==='DEV' ? 'UAT/' : ''
+  const key = `${partner_key}${card.partner_id}/batch/${batch.batch_id}/${card.asset_id}.pdf`;
 
   try {
     await s3.send(new PutObjectCommand({
@@ -94,8 +176,9 @@ async function archiveBatch(batch, cards, s3, bucket) {
   output.on('error', () => {}); // the error is handled by the upload and zip promises
   zip.pipe(output);
   const controller = new AbortController();
-
-  const key = `${batch.partner_id}/batch/${batch.batch_id}/master.zip`;
+  
+ let partner_key = process.env.ENV==='DEV' ? 'UAT/' : ''
+  const key = `${partner_key}${batch.partner_id}/batch/${batch.batch_id}/master.zip`;
 
   // SDK v3 multipart upload
   const upload = new Upload({

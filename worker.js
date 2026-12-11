@@ -97,7 +97,7 @@ function runBulkSweep(pool, context, getToken, batchId, chunkNo, finalizeOnly = 
     region: process.env.AWS_REGION,
     maxAttempts: 1,
     requestHandler: new NodeHttpHandler({
-      connectionTimeout: 5000,
+      connectionTimeout: 7000,
       requestTimeout: 10000
     })
   });

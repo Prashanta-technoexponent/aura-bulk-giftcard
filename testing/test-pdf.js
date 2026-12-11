@@ -12,7 +12,7 @@ const s3 = new S3Client({
 
 
 
-const { getTemplate } = require('./template');
+const { getTemplate } = require('../template');
 const html = getTemplate();
 async function htmlToPdf(html) {
   console.time('PDF Generation');

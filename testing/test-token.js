@@ -1,6 +1,6 @@
 require('dotenv').config();
 const { Pool } = require('pg');
-const { getWalletToken } = require('./util');
+const { getWalletToken } = require('../util');
 
 const pool = new Pool({
   user: process.env.DB_USER_DEV,
