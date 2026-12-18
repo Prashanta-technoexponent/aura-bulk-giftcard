@@ -32,8 +32,8 @@ const card = {
   complimentary_pdf_sub_title:
     'Enjoy your gift card! Redeemable at any Froth Craft Brewing venue.',
 
-  complimentary_pdf_store_url:
-    'https://auraloyalty.com.au'
+  complimentary_pdf_store_url: 'https://auraloyalty.com.au',
+  complimentary_pdf_store_text:"Click to find Froth Craft Brewing venues"
 };
 
 // Mock S3 client

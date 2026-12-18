@@ -107,27 +107,20 @@ async function renderPdf(values, card) {
 
     
     // Logo only, centered without background
-   // Larger logo aligned with subtitle
-// Larger logo with adjusted left alignment
-if (logo) {
-  try {
-// Slightly larger logo, centered
-if (logo) {
-  try {
-    doc.image(logo, p(112), p(225), {
-      fit: [p(700), p(380)], // width, height
-      align: 'center',
-      valign: 'center'
-    });
-  } catch (error) {
-    console.warn('Logo could not be drawn:', error.message);
-  }
-}
-
-  } catch (error) {
-    console.warn('Logo could not be drawn:', error.message);
-  }
-}
+      // Larger logo aligned with subtitle
+    // Larger logo with adjusted left alignment
+    // Gift card image reduced to 75%, centered
+    if (logo) {
+      try {
+        doc.image(logo, p(199.5), p(272.5), {
+          fit: [p(525), p(285)],
+          align: 'center',
+          valign: 'center'
+        });
+      } catch (error) {
+        console.warn('Logo could not be drawn:', error.message);
+      }
+    }
 
 
 
@@ -149,15 +142,25 @@ if (logo) {
     // Barcode
     doc.image(barcodePng, p(300), p(805), { width: p(326), height: p(37) });
 
+  
     // Wallet button (clickable)
-    doc.roundedRect(p(357), p(859), p(210), p(47), p(8)).fill('#111111');
-    line('Add to Mobile Wallet', { cy: 882, size: 10.5, font: 'Helvetica-Bold', color: '#ffffff' });
-    doc.link(p(357), p(859), p(210), p(47), String(values.wallet_url));
+      doc.roundedRect(p(357), p(859), p(210), p(47), p(8)).fill('#111111');
+      doc.font('Helvetica-Bold').fontSize(10.5).fillColor('#ffffff');
+      const textY = p(859) + (p(47) - doc.currentLineHeight()) / 2;
+      doc.text('Add to Mobile Wallet', p(357), textY, {
+        width: p(210),
+        align: 'center',
+        lineBreak: false
+      });
+      doc.link(p(357), p(859), p(210), p(47), String(values.wallet_url));
 
+
+
+    
     // Footer
     line('Gift cards redeemable in venue only.', { cy: 950, size: 9, color: '#666666' });
     doc.lineWidth(0.8).strokeColor('#e0e0e0').moveTo(p(114), p(982)).lineTo(p(812), p(982)).stroke();
-    line(`View ${values.complimentary_store_name} Venues`, { cy: 1022, size: 10, color: '#111111' });
+    line(`${values.complimentary_pdf_store_text}`, { cy: 1022, size: 10, color: '#111111' });
     doc.link(p(380), p(1005), p(164), p(34), `${values.complimentary_pdf_store_url}` || 'https://auraloyalty.com.au');
 
     doc.end();
@@ -187,8 +190,8 @@ async function storePdf(batch, card, data, s3, bucket) {
     complimentary_store_name: card.complimentary_store_name,
     complimentary_pdf_title: card.complimentary_pdf_title,
     complimentary_pdf_sub_title: card.complimentary_pdf_sub_title,
-    complimentary_pdf_store_url : card.complimentary_pdf_store_url
-
+    complimentary_pdf_store_url : card.complimentary_pdf_store_url,
+    complimentary_pdf_store_text : card.complimentary_pdf_store_text    
   };
 console.log('Template values:', {...values, barcode_base64: '...'});
 
