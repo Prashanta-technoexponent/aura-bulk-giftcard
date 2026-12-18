@@ -20,12 +20,19 @@ async function generation(pool, assetId, adapters) {
   SELECT claimed.*,
         COALESCE(NULLIF(c.complimentary_logo_url, ''), p.partner_image_url) AS complimentary_logo_url,
          p.partner_name,
-         p.partner_category_name 
+         p.partner_category_name,
+          c.complimentary_store_name,
+          c.complimentary_pdf_title,
+          c.complimentary_pdf_sub_title,
+          c.complimentary_pdf_store_url 
     FROM claimed
     LEFT JOIN public.aura_giftcard_stores_config c ON c.partner_id = claimed.partner_id
     LEFT JOIN public.aura_partner p ON p.partner_id = claimed.partner_id`,
   [assetId, ATTEMPTS, CARD_LEASE_SECONDS]);
   if (!card) return false;   // finished, or another run owns it
+  const resumeFrom = !card.wallet_pass_ref || !card.wallet_url ? 'wallet'
+                 : !card.pdf_s3_key ? 'pdf_s3' : 'activate';
+  console.log('Card start', { assetId, seq: card.seq_no, resumeFrom, previousError: card.last_error, retry: card.retry_count });
 
   let stage = 'card';
   try {

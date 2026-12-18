@@ -41,7 +41,7 @@ async function finalize(pool, batchId, archive) {
   [batchId, status, zip, completed.length, failing.length]);
 }
 
-async function sendWebhook(batch) {
+async function sendWebhookOld(batch) {
   const url = new URL(process.env.BULK_WORDPRESS_WEBHOOK_URL || 'https://ddi82s7nqa.execute-api.ap-southeast-2.amazonaws.com/v1/test-webhook');
   const keyId = process.env.BULK_WORDPRESS_WEBHOOK_KEY_ID || 'test-key';
   const secret = process.env.BULK_WORDPRESS_WEBHOOK_SECRET || 'test-secret';
@@ -63,6 +63,58 @@ async function sendWebhook(batch) {
       'X-Aura-Timestamp': timestamp, 'X-Aura-Signature': signature },
     validateStatus: () => true, maxRedirects: 0, timeout: 10000
   });
+  return response.status;
+}
+
+
+async function sendWebhook(batch) {
+  const webhookUrl = process.env.BULK_WORDPRESS_WEBHOOK_URL;
+  const secret = process.env.AURA_GC_WEBHOOK_SECRET;
+  if (!webhookUrl || !secret) {
+    throw new Error('Missing WordPress webhook configuration');
+  }
+
+  const url = new URL(webhookUrl);
+  if (url.protocol !== 'https:' || url.hash || url.username || url.password) {
+    throw new Error('Invalid WordPress webhook configuration');
+  }
+  if (!batch.wp_batch_id) {
+    throw new Error('Missing wp_batch_id');
+  }
+
+  // Serialize once: the exact string that is hashed must be the one sent
+  const body = JSON.stringify({
+    wp_batch_id: batch.wp_batch_id,
+    partner_id: batch.partner_id,
+    completed: true,
+    total_count: Number(batch.total_count),
+    generated_count: Number(batch.generated_count),
+    failed_count: Number(batch.failed_count),
+    completed_at: new Date(batch.completed_at || Date.now())
+      .toISOString()
+      .replace(/\.\d{3}Z$/, 'Z')
+  });
+
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const bodyHash = createHash('sha256').update(body, 'utf8').digest('hex');
+  const signature = createHmac('sha256', secret)
+    .update(['POST', url.pathname + url.search, timestamp, bodyHash].join('\n'), 'utf8')
+    .digest('hex');
+
+  console.log('Sending WordPress callback', body);
+  console.log("signature ",signature)
+  console.log("WORDPRESS WEBHOOK",webhookUrl)
+  const response = await axios.post(url.href, body, {
+    headers: {
+      'Content-Type': 'application/json',
+      'x-aura-timestamp': timestamp,
+      'x-aura-signature': signature
+    },
+    validateStatus: () => true,
+    maxRedirects: 0,
+    timeout: 12000
+  });
+
   return response.status;
 }
 

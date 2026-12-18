@@ -9,16 +9,16 @@ const { LambdaClient } = require('@aws-sdk/client-lambda');
 const { NodeHttpHandler } = require('@smithy/node-http-handler');
 
 const s3 = new S3Client({
-  region: process.env.AWS_REGION,
+  region: process.env.AURA_AWS_REGION,
   maxAttempts: 2,
   requestHandler: new NodeHttpHandler({
-    connectionTimeout: 3000,
+    connectionTimeout: 5000,
     requestTimeout: 10000
   })
 });
 
 const lambda = new LambdaClient({
-  region: process.env.AWS_REGION
+  region: process.env.AURA_AWS_REGION
 });
 
 
@@ -26,7 +26,7 @@ const lambda = new LambdaClient({
 const { ATTEMPTS, reserveBatch, dispatchBatch,getWalletToken } = require('./util');
 const { generation } = require('./card');
 const { generateWallet, withWalletSlot } = require('./walletApi');
-const {  storePdf, archiveBatch } = require('./pdfS3');
+const {  storePdf, archiveBatch,clearBatchLogoCache } = require('./pdfS3');
 const { sendWebhook, finalizeReady, ARCHIVE_MIN_MS } = require('./finish');
 
 const CARD_MIN_MS = 95000;       // do not start a card with less time than this
@@ -38,6 +38,7 @@ async function scan(pool, context, adapters, batchId = null, chunkNo = null) {
     SELECT batch_id FROM ${batchTable} WHERE $2::smallint IS NULL AND status='processing' AND assets_reserved_at IS NULL
       AND reservation_due_at <= now() AND ($1::uuid IS NULL OR batch_id=$1)
     ORDER BY reservation_due_at, created_at LIMIT 25`, [batchId, chunkNo]);
+    console.log('[sweep] start', { batchId, reservationsDue: reservations.length, remainingMs: context.getRemainingTimeInMillis() });
   for (const { batch_id } of reservations) {
     if (context.getRemainingTimeInMillis() < 45000) return;
     try { await reserveBatch(pool, batch_id); }
@@ -61,6 +62,7 @@ async function scan(pool, context, adapters, batchId = null, chunkNo = null) {
       AND ($2::uuid IS NULL OR a.batch_id=$2)
       AND ($4::smallint IS NULL OR a.chunk_no=$4)
     ORDER BY a.updated_at, a.batch_id, a.seq_no LIMIT $3`, [ATTEMPTS, batchId, 500, chunkNo]);
+    console.log('[sweep] cards due:', cards.length);
   let worked = 0;
   for (const { asset_id } of cards) {
     if (context.getRemainingTimeInMillis() < CARD_MIN_MS) break;
@@ -72,6 +74,7 @@ async function scan(pool, context, adapters, batchId = null, chunkNo = null) {
   }
   if (batchId) await finalizeReady(pool, context, adapters, batchId);
   await continueIfNeeded(pool, context, adapters, batchId, worked);
+  console.log('[sweep] done', { worked });
 }
 
 // Hands remaining work to a fresh invocation instead of running into the timeout.
@@ -94,7 +97,7 @@ function runBulkSweep(pool, context, getToken, batchId, chunkNo, finalizeOnly = 
   const bucket = process.env.BULK_ASSET_BUCKET;
   if (!bucket || process.env.BULK_WALLET_IDEMPOTENT !== 'true') throw new Error('Bulk worker prerequisites are incomplete');
   const s3 = new S3Client({
-    region: process.env.AWS_REGION,
+    region: process.env.AURA_AWS_REGION,
     maxAttempts: 1,
     requestHandler: new NodeHttpHandler({
       connectionTimeout: 7000,
@@ -106,11 +109,25 @@ function runBulkSweep(pool, context, getToken, batchId, chunkNo, finalizeOnly = 
     store: (batch, card, walletUrl) => storePdf(batch, card, { walletUrl: walletUrl || card.wallet_url }, s3, bucket),
     archive: (batch, cards) => archiveBatch(batch, cards, s3, bucket),
     send: sendWebhook,
-    continue: id => dispatchBatch(new LambdaClient({ region: process.env.AWS_REGION }), context.functionName, id)
+    continue: id => dispatchBatch(new LambdaClient({ region: process.env.AURA_AWS_REGION }), context.functionName, id)
       .catch(error => console.warn('Bulk continuation failed', { batchId: id, code: error.code || error.name }))
   };
-  if (finalizeOnly) return finalizeReady(pool, context, adapters, null);
-  return scan(pool, context, adapters, batchId, chunkNo);
+
+
+  // if (finalizeOnly) return finalizeReady(pool, context, adapters, null);
+  // return scan(pool, context, adapters, batchId, chunkNo);
+  try {
+    if (finalizeOnly) {
+      return finalizeReady(pool, context, adapters, null);
+    }
+
+    return scan(pool, context, adapters, batchId, chunkNo);
+
+  } finally {
+    // Clear cached logos after processing
+    clearBatchLogoCache(batchId);
+    console.log('Logo cache cleared', { batchId });
+  }
 }
 
 module.exports = { runBulkSweep, scan,  archiveBatch };

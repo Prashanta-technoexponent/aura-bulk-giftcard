@@ -20,12 +20,12 @@ const { S3Client, GetObjectCommand } = require('@aws-sdk/client-s3');
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 
 
+const { runFailedOnly } = require('./failedWorker');
 
-
-const s3 = new S3Client({ region: process.env.AWS_REGION });
+const s3 = new S3Client({ region: process.env.AURA_AWS_REGION });
 const DOWNLOAD_URL_SECONDS = 15 * 60;
 const lambda = new LambdaClient({
-  region: process.env.AWS_REGION
+  region: process.env.AURA_AWS_REGION
 });
 
 const bulkLambda = new LambdaClient({
@@ -73,14 +73,10 @@ const pool = new Pool({
   connectionTimeoutMillis: 10000,
   idleTimeoutMillis: 10000,
 });
+console.log("process.env.ENV ",process.env.ENV)
 // An idle connection dropped by the server must not crash the process.
 pool.on('error', (error) => console.warn('Idle database connection error', error.code || error.message));
-console.log("DB connection details:", {
-  user: process.env.ENV ==='DEV' ? process.env.DB_USER_DEV : process.env.DB_USER,
-  host: process.env.ENV ==='DEV' ? process.env.HOST_DEV : process.env.HOST,
-  database: process.env.ENV ==='DEV' ? process.env.DBNAME_DEV : process.env.DBNAME,
-  port: process.env.ENV ==='DEV' ? process.env.PORT_DEV : process.env.PORT,
-});
+
 
 const verifySignature  = require("./verifySignature");
 const { createGiftCardBatch, BatchError, dispatchBatch, getWalletToken } = require("./util");
@@ -232,8 +228,8 @@ function mapPayloadToCard(payload) {
     gift_card_source: "complementary",
     partner_id:payload.partner_id , // not present on this payload
     currency: payload.currency || "AUD",
-    total_count: payload.total_count,  
-    per_card_amount: payload.per_card_amount || null,
+    total_count: Number(payload.total_count),  
+    per_card_amount: Number(payload.per_card_amount) || null,
   };
 }
 async function partnerExist(partnerId, cardId) {
@@ -488,11 +484,14 @@ app.post("/bulk-giftcard-request",[verifySignature,isAllowed], async (req, res) 
       logAudit({ status: "VALIDATION_ERROR", error: "Missing partner_id", payload, api_endpoint: req.fullUrl });
       return res.status(400).json({ message: "partner_id missing in payload" });
     }
-
+    if (!Number.isInteger(cardData.total_count) || cardData.total_count < 1 || cardData.total_count > 500) {
+      logAudit({ status: "VALIDATION_ERROR", error: "Invalid total_count", payload, api_endpoint: req.fullUrl });
+      return res.status(400).json({ message: "total_count must be between 1 and 500" });
+    }
     const batch = await createGiftCardBatch(cardData, pool);
     logAudit({ status: "BATCH ACCEPTED", batch_id: batch.batch_id });
     // Defaults to this same Lambda (single-function deployment).
-    const target = process.env.BULK_PROCESSING_FUNCTION || process.env.AWS_LAMBDA_FUNCTION_NAME;
+    const target = process.env.ENV==='DEV'? 'BulkGiftCardService_uat' : 'BulkGiftCardService_prod'
     if (target) {
       try { await dispatchBatch(bulkLambda, target, batch.batch_id); }
       catch (error) {
@@ -1118,32 +1117,37 @@ app.get('/bulk-giftcard', verifySignature, async (req, res, next) => {
   }
 });
 // GET /bulk-giftcard/:batchId/cards?limit=50&after=0&status=completed
+// GET /bulk-giftcard/:batchId/cards?page=1&limit=50&status=completed
 app.get('/bulk-giftcard/:batchId/cards', verifySignature, loadBatch, async (req, res, next) => {
   try {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
-    const after = Math.max(parseInt(req.query.after, 10) || 0, 0);   // last seq_no of the previous page
+    const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const status = ['pending', 'issued', 'failed', 'completed'].includes(req.query.status)
       ? req.query.status : null;
 
-    const rows = await queryDatabase(
-      `SELECT a.seq_no, a.card_id, a.status AS generation_status, a.wallet_url,
-              a.pdf_s3_key, a.completed_at,
-              g.status AS card_status, g.current_balance, g.opening_balance,
-              g.currency, g.issued_at, g.expires_at
-         FROM public.compl_gift_card_assets_master a
-         LEFT JOIN public.gift_card_master g
-                ON g.card_id = a.card_id AND g.source_order_id = a.batch_id::text
-        WHERE a.batch_id = $1 AND a.seq_no > $2 AND ($3::text IS NULL OR a.status = $3)
-        ORDER BY a.seq_no
-        LIMIT $4`,
-      [req.batch.batch_id, after, status, limit + 1]
-    );
+    const [rows, [{ count }]] = await Promise.all([
+      queryDatabase(
+        `SELECT a.seq_no, a.card_id, a.status AS generation_status, a.wallet_url,
+                a.pdf_s3_key, a.completed_at,
+                g.status AS card_status, g.current_balance, g.opening_balance,
+                g.currency, g.issued_at, g.expires_at
+           FROM public.compl_gift_card_assets_master a
+           LEFT JOIN public.gift_card_master g
+                  ON g.card_id = a.card_id AND g.source_order_id = a.batch_id::text
+          WHERE a.batch_id = $1 AND ($2::text IS NULL OR a.status = $2)
+          ORDER BY a.seq_no
+          LIMIT $3 OFFSET $4`,
+        [req.batch.batch_id, status, limit, (page - 1) * limit]
+      ),
+      queryDatabase(
+        `SELECT COUNT(*)::int AS count
+           FROM public.compl_gift_card_assets_master a
+          WHERE a.batch_id = $1 AND ($2::text IS NULL OR a.status = $2)`,
+        [req.batch.batch_id, status]
+      )
+    ]);
 
-    const hasMore = rows.length > limit;
-    const page = rows.slice(0, limit);
-    const expiresAt = new Date(Date.now() + DOWNLOAD_URL_SECONDS * 1000).toISOString();
-
-    const cards = await Promise.all(page.map(async c => ({
+    const cards = rows.map(c => ({
       seq_no: c.seq_no,
       card_id: c.card_id,
       generation_status: c.generation_status,   // pending / issued / failed / completed
@@ -1156,14 +1160,17 @@ app.get('/bulk-giftcard/:batchId/cards', verifySignature, loadBatch, async (req,
       wallet_url: c.wallet_url || null,
       completed_at: c.completed_at,
       pdf_ready: c.generation_status === 'completed' && c.pdf_s3_key ? true : null
-    })));
+    }));
 
     const { zip_s3_key, ...batch } = req.batch;
     res.set('Cache-Control', 'no-store');
     res.json({
+      page,
+      limit,
+      total: count,
+      total_pages: Math.ceil(count / limit),
       batch,
-      cards,
-      next_after: hasMore ? page[page.length - 1].seq_no : null
+      cards
     });
   } catch (error) {
     next(error);
@@ -1234,90 +1241,115 @@ app.post('/bulk-giftcard/:batchId/cards/:cardId/retry', verifySignature, loadBat
   }
 });
 
-app.post("/bulk-giftcard/update-complimentary-config", [verifySignature], async (req, res) => {
-  const clientId = req.clientId || req.client_id;
+  app.post("/bulk-giftcard/update-complimentary-config", [verifySignature], async (req, res) => {
+    const clientId = req.clientId || req.client_id;
 
-  const {
-    partner_id,
-    complimentary_logo_url,
-    is_complimentary,
-  } = req.body || {};
+    const {
+      partner_id,
+      complimentary_logo_url,
+      is_complimentary,
+      complimentary_store_name,
+      complimentary_pdf_title,
+      complimentary_pdf_sub_title,
+      complimentary_pdf_store_url
+    } = req.body || {};
 
-  const bad = (errorCode, errorMessage) =>
-    res.status(400).json({
-      success: false,
-      errorCode,
-      message: errorMessage,
-    });
-
-  if (!clientId) {
-    return res.status(401).json({
-      success: false,
-      errorCode: "UNAUTHORIZED",
-      message: "Unauthorized",
-    });
-  }
-
-  if (!partner_id?.trim()) {
-    return bad("MISSING_PARTNER_ID", "partner_id is required");
-  }
-
-  const isActive = Number(is_complimentary);
-  if (isActive === undefined) {
-    return bad(
-      "INVALID_ACTIVE",
-      "is_complimentary must be true/false or 1/0"
-    );
-  }
-
-  try {
-    const result = await pool.query(
-      `
-      UPDATE public.aura_giftcard_stores_config
-      SET
-          complimentary_logo_url = COALESCE($3, complimentary_logo_url),
-          is_complimentary = $4,
-          complimentary_started_at = CASE
-              WHEN $4 = true THEN NOW()
-              ELSE complimentary_started_at
-          END,
-          updated_at = NOW()
-      WHERE client_id = $1
-        AND partner_id = $2
-      RETURNING *;
-      `,
-      [
-        clientId,
-        partner_id,
-        complimentary_logo_url,
-        isActive,
-      ]
-    );
-
-    if (result.rowCount === 0) {
-      return res.status(404).json({
+    const bad = (errorCode, errorMessage) =>
+      res.status(400).json({
         success: false,
-        errorCode: "NOT_FOUND",
-        message: "Partner configuration not found",
+        errorCode,
+        message: errorMessage,
+      });
+
+    if (!clientId) {
+      return res.status(401).json({
+        success: false,
+        errorCode: "UNAUTHORIZED",
+        message: "Unauthorized",
       });
     }
 
-    return res.status(200).json({
-      success: true,
-      message: "Configuration updated successfully",
-      //data: result.rows[0],
-    });
-  } catch (e) {
-    console.error("update-complimentary-config failed:", e);
+    if (!partner_id || String(partner_id).trim() === "") {
+      return bad("MISSING_PARTNER_ID", "partner_id is required");
+    }
 
-    return res.status(500).json({
-      success: false,
-      errorCode: "SYSTEM_ERROR",
-      message: "Internal server error",
-    });
-  }
-});
+    let isActive;
+    if (
+      is_complimentary === true ||
+      is_complimentary === "true" ||
+      is_complimentary === 1 ||
+      is_complimentary === "1"
+    ) {
+      isActive = true;
+    } else if (
+      is_complimentary === false ||
+      is_complimentary === "false" ||
+      is_complimentary === 0 ||
+      is_complimentary === "0"
+    ) {
+      isActive = false;
+    } else {
+      return bad(
+        "INVALID_ACTIVE",
+        "is_complimentary must be true/false or 1/0"
+      );
+    }
 
+    try {
+      const result = await pool.query(
+        `
+        UPDATE public.aura_giftcard_stores_config
+        SET
+            complimentary_logo_url = COALESCE($3, complimentary_logo_url),
+            is_complimentary = $4,
+            complimentary_store_name = COALESCE($5, complimentary_store_name),
+            complimentary_pdf_title = COALESCE($6, complimentary_pdf_title),
+            complimentary_pdf_sub_title = COALESCE($7, complimentary_pdf_sub_title),
+            complimentary_pdf_store_url = COALESCE($8, complimentary_pdf_store_url),
+            complimentary_started_at = CASE
+                WHEN $4 = true AND complimentary_started_at IS NULL THEN NOW()
+                ELSE complimentary_started_at
+            END,
+            updated_at = NOW()
+        WHERE client_id = $1
+          AND partner_id = $2
+        RETURNING *;
+        `,
+        [
+          clientId,
+          partner_id,
+          complimentary_logo_url,
+          isActive,
+          complimentary_store_name,
+          complimentary_pdf_title,
+          complimentary_pdf_sub_title,
+          complimentary_pdf_store_url
+        ]
+      );
+
+      if (result.rowCount === 0) {
+        return res.status(404).json({
+          success: false,
+          errorCode: "NOT_FOUND",
+          message: "Partner configuration not found",
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: "Configuration updated successfully",
+        data: result.rows[0],
+      });
+    } catch (e) {
+      console.error("update-complimentary-config failed:", e);
+
+      return res.status(500).json({
+        success: false,
+        errorCode: "SYSTEM_ERROR",
+        message: "Internal server error",
+      });
+    }
+  });
 
 app.use((req, res, next) => {
   console.log("Express saw path:", req.path);
@@ -1364,7 +1396,15 @@ exports.handler = async (event, context) => {
   if (!event.requestContext && event.bulkGiftCardFinalize === true) {
     return runBulkSweep(pool, context, getToken, null, null, true);
   }
-  if (!event.requestContext && event.bulkGiftCardSweep === true) return runBulkSweep(pool, context, getToken);
+   if (!event.requestContext && event.bulkGiftCardSweep === true) 
+    {
+      console.log("bulkGiftCardSweep here")
+      return runBulkSweep(pool, context, getToken);
+    }
+    if (!event.requestContext && event.bulkGiftCardFailedOnly === true) {
+      console.log('bulkGiftCardFailedOnly here');
+      return runFailedOnly(pool, context, getToken);
+    }
   console.log("=== Incoming Event ===");
   // Headers and body are not logged: they carry credentials and signatures.
   console.log(event.requestContext?.http?.method || event.httpMethod, event.rawPath || event.path);

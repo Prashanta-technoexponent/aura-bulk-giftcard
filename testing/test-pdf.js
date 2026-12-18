@@ -1,64 +1,82 @@
-const fs = require('fs');
+const fs = require('node:fs');
+const path = require('node:path');
 
+const {
+  storePdf,
+  clearBatchLogoCache
+} = require('../pdfS3');
 
-require('dotenv').config();
+// Test batch
+const batch = {
+  batch_id: '11111111-1111-4111-8111-111111111111',
+  partner_id: 'TEST-PARTNER'
+};
 
-const puppeteer = require('puppeteer');
-const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
+// Test card
+const card = {
+  asset_id: '22222222-2222-4222-8222-222222222222',
+  batch_id: batch.batch_id,
+  partner_id: batch.partner_id,
 
-const s3 = new S3Client({
-  region: process.env.AWS_REGION
-});
+  card_id: 'TEST-RLLA-SYYO-IUCGD-M5WX',
+  denomination: '23.00',
 
+  // Replace with your actual logo URL
+  complimentary_logo_url: 'https://complimentary-giftcard-aura.teexponent.com/wp-content/uploads/2026/12/frothcraftbrewery-giftcard-artwork.png',
 
+  complimentary_store_name: 'Froth Craft Brewing',
 
-const { getTemplate } = require('../template');
-const html = getTemplate();
-async function htmlToPdf(html) {
-  console.time('PDF Generation');
+  complimentary_pdf_title:
+    'Congratulations, you have received a complimentary Gift Card.',
 
-  const browser = await puppeteer.launch({
-    headless: true
-  });
+  complimentary_pdf_sub_title:
+    'Enjoy your gift card! Redeemable at any Froth Craft Brewing venue.',
 
-  const page = await browser.newPage();
+  complimentary_pdf_store_url:
+    'https://auraloyalty.com.au'
+};
 
-  await page.setContent(html, {
-    waitUntil: 'domcontentloaded'
-  });
+// Mock S3 client
+const mockS3 = {
+  async send(command) {
+    const { Key, Body } = command.input;
 
-  const pdfBuffer = await page.pdf({
-    format: 'A4',
-    printBackground: true
-  });
+    const outputPath = path.join(__dirname, 'test-gift-card.pdf');
 
-  await browser.close();
+    fs.writeFileSync(outputPath, Body);
 
-  console.timeEnd('PDF Generation');
+    console.log('Mock S3 upload:', Key);
+    console.log('PDF saved locally:', outputPath);
 
-  return pdfBuffer;
+    return {
+      $metadata: {
+        httpStatusCode: 200
+      }
+    };
+  }
+};
+
+async function main() {
+  try {
+    await storePdf(
+      batch,
+      card,
+      {
+        walletUrl: 'https://example.com/wallet/test-card'
+      },
+      mockS3,
+      'test-bucket'
+    );
+
+    console.log('PDF generation successful');
+
+  } catch (error) {
+    console.error('PDF generation failed:', error);
+
+  } finally {
+    clearBatchLogoCache(batch.batch_id);
+    console.log('Logo cache cleared');
+  }
 }
 
-async function uploadPdf(html, batchId, assetId) {
-  html=html.replace('{{denomination}}', '100.00').replace('{{card_id}}', 'TEST1234567890').replace('{{barcode}}', 'TEST1234567890').replace('{{wallet_url}}', 'https://pass.auraloyalty.com.au/#/wallet/e6e36b1898fd17c490bb931a3b417c0452ef94fbbc90da946a539cf38f94ca21');
-  const pdfBuffer = await htmlToPdf(html);
-
-  const key = `batch/${batchId}/${assetId}.pdf`;
-
-  await s3.send(
-    new PutObjectCommand({
-      Bucket: process.env.BULK_ASSET_BUCKET,
-      Key: key,
-      Body: pdfBuffer,
-      ContentType: 'application/pdf'
-    })
-  );
-
-  console.log('Uploaded:', key);
-
-  return key;
-}
-
-(async () => {
-  await uploadPdf(html, 123444, 'asset-00145454');
-})();
+main();

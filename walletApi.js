@@ -13,7 +13,7 @@ async function generateWallet(card, getToken) {
     initial_balance: card.denomination
   }, {
     headers: { 'X-API-Key': token.api_token, 'Idempotency-Key': reference },
-    maxRedirects: 0, timeout: 10000
+    maxRedirects: 0, timeout: 20000
   }), undefined, () => console.warn('Bulk wallet firewall response', { assetId: card.asset_id, status: 403 }));
   const pass = response?.data;
   if (!pass?.id || typeof pass.walletUrl !== 'string' || new URL(pass.walletUrl).protocol !== 'https:') {
